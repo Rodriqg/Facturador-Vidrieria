@@ -15,6 +15,11 @@ import java.util.UUID;
 @ConditionalOnProperty(name = "facturador.emision-adapter", havingValue = "sunat")
 public class EmisionFacturasWorker {
     private static final org.slf4j.Logger log=org.slf4j.LoggerFactory.getLogger(EmisionFacturasWorker.class);
+    /// El mismo tope que el resumen diario: el contrato promete un solo número para los dos circuitos.
+    private static final int MAX_INTENTOS=ResumenDiarioRepository.MAX_INTENTOS;
+    /// 1, 2, 4, 8, 16 y 32 minutos, la misma espera creciente que `ResumenDiarioRepository`.
+    private static final String PROXIMO_INTENTO="now()+((least(32,power(2,intentos))::int)::text||' minutes')::interval";
+    private static final String YA_INFORMADO="1033";
     private final JdbcTemplate jdbc;
     private final GeneradorXmlSunat generador;
     private final FirmadorXmlSunat firmador;
@@ -100,24 +105,32 @@ public class EmisionFacturasWorker {
                 respuesta=consultarCdrSinTumbarElReenvio(documento);
                 if (respuesta==null) respuesta=emision.enviarFactura(documento);
             } else respuesta=envioDocumento.enviar(documento);
-            String estado=estado(respuesta);
-            guardar(d.ventaId(),estado,respuesta,d.xml());
+            respuesta=resolverYaInformado(documento,respuesta);
+            guardar(d.ventaId(),estado(respuesta),respuesta,d.xml());
         } catch (EmisionTimeoutException timeout) {
             // SunatDirectoAdapter envuelve CUALQUIER excepción como timeout, así
             // que acá adentro puede venir un SOAP fault, una credencial mala o un
-            // XML inválido. Sin registrar la causa, el documento se reintenta para
-            // siempre y desde afuera no hay forma de saber qué pasó.
-            log.warn("Envío de {} sin respuesta útil; se reintentará. Causa: {}",d.nombreArchivo(),
+            // XML inválido. Sin registrar la causa, el documento agota sus
+            // reintentos y desde afuera no hay forma de saber qué pasó.
+            log.warn("Envío de {} sin respuesta útil. Causa: {}",d.nombreArchivo(),
                     timeout.getCause()==null?timeout.getMessage():timeout.getCause().toString(),timeout);
             try {
                 var cdr=emision.consultarCdrDocumento(documento);
                 if (cdr!=null) { guardar(d.ventaId(),estado(cdr),cdr,d.xml()); return; }
             } catch (RuntimeException consultaFallida) { /* se mantiene CONSULTANDO y se reintenta la consulta antes del próximo envío */ }
-            jdbc.update("update emision_documento set estado='CONSULTANDO',intentos=intentos+1,siguiente_intento=now()+interval '2 minutes',actualizado_en=now() where venta_id=?",d.ventaId());
+            reintentar(d.ventaId(),"CONSULTANDO",null);
         } catch (RuntimeException fallo) {
-            jdbc.update("update emision_documento set estado='POR_ENVIAR',intentos=intentos+1,siguiente_intento=now()+interval '5 minutes',respuesta_mensaje=?,actualizado_en=now() where venta_id=?",
-                    fallo.getMessage(),d.ventaId());
+            reintentar(d.ventaId(),"POR_ENVIAR",fallo.getMessage());
         }
+    }
+
+    /// 1033 cae en el rango 1000-1999, pero no dice que el XML esté mal: dice que SUNAT ya
+    /// tiene el comprobante, o sea que un envío anterior llegó y se perdió la respuesta. El
+    /// resultado de verdad está en su CDR; si no se consigue, vale el 1033 y lo mira una persona.
+    private EmisionPort.Respuesta resolverYaInformado(EmisionPort.Documento documento,EmisionPort.Respuesta respuesta) {
+        if(respuesta.aceptado() || !YA_INFORMADO.equals(respuesta.codigo())) return respuesta;
+        var cdr=consultarCdrSinTumbarElReenvio(documento);
+        return cdr==null?respuesta:cdr;
     }
 
     /// Un documento en CONSULTANDO se consultaba antes de reenviarlo, y si la
@@ -130,7 +143,7 @@ public class EmisionFacturasWorker {
     private EmisionPort.Respuesta consultarCdrSinTumbarElReenvio(EmisionPort.Documento documento) {
         try { return emision.consultarCdrDocumento(documento); }
         catch (RuntimeException noSePudoConsultar) {
-            log.warn("No se pudo consultar el CDR de {}; se reenvía el mismo archivo firmado. Causa: {}",
+            log.warn("No se pudo consultar el CDR de {}; se sigue sin él. Causa: {}",
                     documento.nombreArchivo(),noSePudoConsultar.toString());
             return null;
         }
@@ -138,17 +151,30 @@ public class EmisionFacturasWorker {
 
     private String estado(EmisionPort.Respuesta r) {
         if(r.aceptado()) return "ACEPTADA";
-        try { int code=Integer.parseInt(r.codigo()); if(code>=2000 && code<4000) return "RECHAZADA"; }
-        catch(RuntimeException ignored) { }
+        try {
+            int code=Integer.parseInt(r.codigo());
+            if(code>=2000 && code<4000) return "RECHAZADA";
+            // Excepciones de SUNAT que se arreglan corrigiendo el XML, no reconsultando.
+            if(code>=1000 && code<2000) return "REQUIERE_ATENCION";
+        } catch(RuntimeException ignored) { /* Respuesta sin código final: consultar de nuevo. */ }
         return "CONSULTANDO";
     }
     private void guardar(UUID id,String estado,EmisionPort.Respuesta r,byte[] xml) {
         String hash;
         try { hash=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(xml)); }
         catch(java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
-        jdbc.update("update emision_documento set estado=?,cdr=coalesce(?,cdr),respuesta_codigo=?,respuesta_mensaje=?,hash=?,enviado_en=coalesce(enviado_en,now()),intentos=intentos+1,siguiente_intento=case when ? in ('ACEPTADA','RECHAZADA') then null else now()+interval '1 minute' end,actualizado_en=now() where venta_id=?",
-                estado,r.cdr(),r.codigo(),r.mensaje(),hash,estado,id);
+        boolean terminal=!estado.equals("CONSULTANDO");
+        jdbc.update("update emision_documento set estado=case when not ? and intentos+1>=? then 'REQUIERE_ATENCION' else ? end," +
+                "cdr=coalesce(?,cdr),respuesta_codigo=?,respuesta_mensaje=?,hash=?,enviado_en=coalesce(enviado_en,now()),intentos=intentos+1," +
+                "siguiente_intento=case when ? or intentos+1>=? then null else "+PROXIMO_INTENTO+" end,actualizado_en=now() where venta_id=?",
+                terminal,MAX_INTENTOS,estado,r.cdr(),r.codigo(),r.mensaje(),hash,terminal,MAX_INTENTOS,id);
         if(estado.equals("ACEPTADA")||estado.equals("RECHAZADA")) jdbc.update("update venta set estado=?,actualizado_en=now() where id=?",estado,id);
+    }
+    private void reintentar(UUID id,String estado,String mensaje) {
+        jdbc.update("update emision_documento set estado=case when intentos+1>=? then 'REQUIERE_ATENCION' else ? end," +
+                "respuesta_mensaje=coalesce(?,respuesta_mensaje),intentos=intentos+1," +
+                "siguiente_intento=case when intentos+1>=? then null else "+PROXIMO_INTENTO+" end,actualizado_en=now() where venta_id=?",
+                MAX_INTENTOS,estado,mensaje,MAX_INTENTOS,id);
     }
     private record DocumentoPersistido(UUID ventaId,String nombreArchivo,byte[] xml,String estado,String serie,int correlativo) { }
 }
