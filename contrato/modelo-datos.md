@@ -163,6 +163,14 @@ PENDIENTE ──numerar──► NUMERADA ──enviar──► ENVIADA ─┬�
 - **Timeout no es rechazo.** Si SUNAT no responde, el worker **no** marca `RECHAZADA`: consulta el CDR
   (`getStatusCdr` o el equivalente del proveedor) antes de reintentar, para no duplicar comprobantes
   ni chocar con el error 1033 "comprobante ya informado" **[E3]**.
+- **Código de respuesta de SUNAT → estado** (circuito individual de facturas/notas y resumen diario):
+  `2000–3999` → `RECHAZADA`; `1000–1999` (excepciones que se arreglan **corrigiendo el XML**, no
+  reconsultando) → `REQUIERE_ATENCION`; cualquier respuesta sin código final → `CONSULTANDO` (se
+  reconsulta). **Excepción `1033` "comprobante ya informado"** (ratificado 2026-12-27, era duda de
+  contrato de E27): cae en el rango `1000–1999` pero **no** es un XML malo — significa que un envío
+  anterior llegó y se perdió la respuesta. Ante `1033` se **consulta primero el CDR**; si se obtiene,
+  vale su resultado (`ACEPTADA`/`RECHAZADA`); solo si el CDR no se puede obtener el comprobante va a
+  `REQUIERE_ATENCION`. Mandarlo a atención sin mirar el CDR daría por no informada una factura válida.
 - **Plazos de envío [E3]:** factura y notas vinculadas, hasta **3 días calendario** contados desde el día
   siguiente a `fecha_emision` (R.S. 000003-2023/SUNAT). Boleta por resumen diario, hasta el **7º día
   calendario** siguiente. Comunicación de baja, hasta **7 días calendario** desde el día siguiente al
@@ -283,7 +291,8 @@ igv `268.48`, total `1760.00`):
   Para una factura sale de `emision_documento`; para una boleta, del `resumen_diario` que
   la contiene.
 - **`REQUIERE_ATENCION` es terminal.** Se llega ahí de dos formas: el poller agotó sus 8
-  intentos, o SUNAT devolvió una excepción del rango `1000-1999`, que no se arregla
+  intentos, o SUNAT devolvió una excepción del rango `1000-1999` (salvo `1033`, ver la regla
+  de "Código de respuesta → estado" en la máquina de estados), que no se arregla
   reconsultando sino corrigiendo el XML. Mientras un comprobante esté en ese estado **no
   está informado a SUNAT**, y el plazo legal sigue corriendo: 3 días calendario para la
   factura, 7º día para la boleta por resumen diario. Es el estado que la app muestra y el
