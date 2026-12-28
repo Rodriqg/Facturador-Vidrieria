@@ -26,6 +26,14 @@ enum TipoVenta {
   /// fiscal, y una nota no se corrige con otra nota.
   bool get admiteNotaCredito =>
       this == TipoVenta.BOLETA || this == TipoVenta.FACTURA;
+
+  String get nombre => switch (this) {
+    TipoVenta.BOLETA => 'Boleta',
+    TipoVenta.FACTURA => 'Factura',
+    TipoVenta.COTIZACION => 'Cotización',
+    TipoVenta.NOTA_CREDITO_BOLETA => 'Nota de crédito (boleta)',
+    TipoVenta.NOTA_CREDITO_FACTURA => 'Nota de crédito (factura)',
+  };
 }
 
 /// Catálogo N.º 09 de SUNAT, acotado a los seis motivos que el facturador emite.
@@ -147,13 +155,7 @@ class ComprobanteVenta {
   final int? correlativo;
   final DateTime? fechaEmision;
 
-  String get tipoNombre => switch (tipo) {
-    TipoVenta.BOLETA => 'Boleta',
-    TipoVenta.FACTURA => 'Factura',
-    TipoVenta.COTIZACION => 'Cotización',
-    TipoVenta.NOTA_CREDITO_BOLETA => 'Nota de crédito (boleta)',
-    TipoVenta.NOTA_CREDITO_FACTURA => 'Nota de crédito (factura)',
-  };
+  String get tipoNombre => tipo.nombre;
 
   bool get esNotaCredito => tipo.esNotaCredito;
 
@@ -178,6 +180,37 @@ class ComprobanteVenta {
     EstadoComprobante.EN_ATENCION => 'En atención',
     EstadoComprobante.ANULADA => 'Anulada',
   };
+}
+
+/// Una venta de este teléfono que salió de la cola sin que el servidor la
+/// registrara. No es un comprobante: no tiene número ni llegó a SUNAT.
+class VentaNoRegistrada {
+  const VentaNoRegistrada({
+    required this.id,
+    required this.tipo,
+    required this.total,
+    required this.items,
+    required this.rechazada,
+    required this.motivo,
+    this.cliente,
+    this.creadaEn,
+  });
+
+  final String id;
+  final TipoVenta tipo;
+  final Decimal total;
+  final List<String> items;
+
+  /// true: el servidor dijo que no (4xx). false: falló hasta agotar los
+  /// reintentos (5xx), y no se sabe con certeza si llegó a guardarla.
+  final bool rechazada;
+  final String motivo;
+  final String? cliente;
+  final DateTime? creadaEn;
+
+  String get titulo => rechazada
+      ? 'Venta rechazada por el servidor'
+      : 'Venta sin registrar: el servidor falló';
 }
 
 class VentaItemNueva {

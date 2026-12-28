@@ -17,6 +17,10 @@ abstract interface class Repositorio {
   Future<int> contarVentasPendientes();
   Future<void> intentarSincronizar();
   Future<List<ComprobanteVenta>> listarVentas();
+
+  /// Las ventas que salieron de la cola sin registrarse, de la más nueva a la
+  /// más vieja. Vuelve a emitir cuando una sincronización de fondo cambia algo.
+  Stream<List<VentaNoRegistrada>> observarVentasNoRegistradas();
   Future<ComprobanteVenta?> obtenerComprobante(String id);
   /// `formato` elige la representación impresa: la hoja A4 o uno de los dos
   /// anchos de papel térmico. El backend ya dibuja los tres.
@@ -193,6 +197,11 @@ class RepositorioMemoria implements Repositorio {
     return null;
   }
 
+  /// En memoria no hay servidor que rechace.
+  @override
+  Stream<List<VentaNoRegistrada>> observarVentasNoRegistradas() =>
+      Stream.value(const []);
+
   @override
   Future<List<ComprobanteVenta>> listarVentas() async {
     if (db != null) {
@@ -366,4 +375,8 @@ class RepositorioMemoria implements Repositorio {
 
 final repositorioProvider = Provider<Repositorio>(
   (ref) => RepositorioMemoria(),
+);
+
+final ventasNoRegistradasProvider = StreamProvider<List<VentaNoRegistrada>>(
+  (ref) => ref.watch(repositorioProvider).observarVentasNoRegistradas(),
 );
