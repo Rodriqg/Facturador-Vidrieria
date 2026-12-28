@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import '../../core/calculos.dart';
 import '../../core/modelos.dart';
 import '../../core/repositorio.dart';
+import 'aviso_ventas_no_registradas.dart';
 
 class NuevaVentaPage extends ConsumerStatefulWidget {
   const NuevaVentaPage({super.key, required this.tipo});
@@ -153,10 +154,15 @@ class _NuevaVentaPageState extends ConsumerState<NuevaVentaPage> {
       creadoOfflineEn: DateTime.now().toUtc(),
     );
     ComprobanteVenta? comprobante;
+    VentaNoRegistrada? noRegistrada;
     try {
-      comprobante = await ref
-          .read(repositorioProvider)
-          .guardarVentaOffline(venta);
+      final repositorio = ref.read(repositorioProvider);
+      comprobante = await repositorio.guardarVentaOffline(venta);
+      // Se busca por id: una venta vieja rechazada en la misma pasada no dice
+      // nada de esta, y se avisa aparte en Inicio y en Ventas.
+      noRegistrada = (await repositorio.observarVentasNoRegistradas().first)
+          .where((otra) => otra.id == venta.id)
+          .firstOrNull;
     } catch (error) {
       // Sin esto el error se perdía y el botón parecía muerto: la venta
       // quedaba en la cola local y nadie se enteraba de por qué.
@@ -170,6 +176,26 @@ class _NuevaVentaPageState extends ConsumerState<NuevaVentaPage> {
       return;
     }
     if (!mounted) return;
+    if (noRegistrada != null) {
+      final detalle = noRegistrada;
+      // No se va de la pantalla: los datos siguen cargados para corregirlos.
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Esta venta no se registró'),
+          content: SingleChildScrollView(
+            child: DetalleVentaNoRegistrada(detalle),
+          ),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Entendido'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text('Venta guardada localmente y en cola de sincronización.'),

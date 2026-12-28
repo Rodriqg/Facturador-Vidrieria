@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/comprobante.dart';
 import '../../core/modelos.dart';
 import '../../core/repositorio.dart';
+import '../ventas/aviso_ventas_no_registradas.dart';
 
 class ComprobantePage extends ConsumerStatefulWidget {
   const ComprobantePage({super.key, required this.comprobante});
@@ -137,6 +138,20 @@ class _ComprobantePageState extends ConsumerState<ComprobantePage> {
 
   @override
   Widget build(BuildContext context) {
+    // Pudo entrar acá "en cola" y ser rechazada después. Ya no hay comprobante
+    // que mostrar ni PDF que pedir: se dice qué pasó y nada más.
+    final noRegistrada = (ref.watch(ventasNoRegistradasProvider).value ?? [])
+        .where((venta) => venta.id == comprobante.id)
+        .firstOrNull;
+    if (noRegistrada != null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Comprobante')),
+        body: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: DetalleVentaNoRegistrada(noRegistrada),
+        ),
+      );
+    }
     return Scaffold(
       appBar: AppBar(title: const Text('Comprobante')),
       body: ListView(

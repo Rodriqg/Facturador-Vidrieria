@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/repositorio.dart';
+import '../ventas/aviso_ventas_no_registradas.dart';
 
 class InicioPage extends ConsumerWidget {
   const InicioPage({super.key});
@@ -18,11 +19,15 @@ class InicioPage extends ConsumerWidget {
         ),
       ],
     ),
-    body: Padding(
+    body: SingleChildScrollView(
       padding: const EdgeInsets.all(24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          AvisoVentasNoRegistradas(
+            maximo: 1,
+            onTap: () => context.push('/ventas'),
+          ),
           const SizedBox(height: 20),
           const Text(
             '¿Qué necesitas hacer?',

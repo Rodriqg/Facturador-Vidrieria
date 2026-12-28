@@ -10,6 +10,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
+import 'calculos.dart';
 import 'db/base_datos.dart';
 import 'modelos.dart';
 import 'repositorio.dart';
@@ -57,8 +58,16 @@ class RepositorioHttp implements Repositorio {
     Dio? dio,
     AlmacenToken? almacenToken,
     String baseUrl = apiUrl,
+    this.esperaEnvio = const Duration(seconds: 30),
   }) : _almacenToken = almacenToken ?? AlmacenTokenSeguro(),
-       _dio = dio ?? Dio(BaseOptions(baseUrl: _normalizarBaseUrl(baseUrl))) {
+       _dio =
+           dio ??
+           Dio(
+             BaseOptions(
+               baseUrl: _normalizarBaseUrl(baseUrl),
+               connectTimeout: const Duration(seconds: 10),
+             ),
+           ) {
     _dio.options.baseUrl = _normalizarBaseUrl(_dio.options.baseUrl);
     _dio.interceptors.add(
       InterceptorsWrapper(
@@ -81,6 +90,12 @@ class RepositorioHttp implements Repositorio {
   }
 
   final AppDatabase db;
+
+  /// Cuánto se espera la respuesta al enviar una venta de la cola. Va solo en
+  /// ese envío: cortar y reenviar es seguro porque el servidor es idempotente
+  /// por id. Una nota de crédito estrena id en cada intento, así que cortarla a
+  /// medias podría duplicarla.
+  final Duration esperaEnvio;
   final Dio _dio;
   final AlmacenToken _almacenToken;
   final _sesionExpirada = StreamController<void>.broadcast();
@@ -275,7 +290,55 @@ class RepositorioHttp implements Repositorio {
       ventaId: venta.id,
       payload: jsonEncodeMap(payload),
     );
-    return _sincronizar(esperando: venta.id);
+    try {
+      return await _sincronizar(esperando: venta.id);
+    } on Object {
+      // La venta ya está guardada y sigue en la cola. El error puede ser de otra
+      // más vieja, y propagarlo haría que la pantalla diga que ESTA no se
+      // registró: el usuario la cargaría de nuevo y saldría duplicada.
+      return null;
+    }
+  }
+
+  @override
+  Stream<List<VentaNoRegistrada>> observarVentasNoRegistradas() =>
+      db.observarNoRegistradas().map(
+        (filas) => [
+          for (final (fila, motivo) in filas) _ventaNoRegistrada(fila, motivo),
+        ],
+      );
+
+  VentaNoRegistrada _ventaNoRegistrada(VentasLocale fila, String? motivo) {
+    final payload = jsonDecodeMap(fila.payload);
+    final items = ((payload['items'] as List?) ?? const [])
+        .cast<Map<String, dynamic>>();
+    var total = Decimal.zero;
+    for (final item in items) {
+      total +=
+          _decimalOpcional(item['importe_con_igv']) ??
+          redondear2(
+            (_decimalOpcional(item['cantidad']) ?? Decimal.zero) *
+                (_decimalOpcional(item['precio_unitario_con_igv']) ??
+                    Decimal.zero),
+          );
+    }
+    final rechazada = fila.estado == 'RECHAZADA';
+    return VentaNoRegistrada(
+      id: fila.id,
+      tipo: TipoVenta.values.byName(fila.tipo),
+      total: total,
+      items: [for (final item in items) '${item['descripcion'] ?? ''}'],
+      rechazada: rechazada,
+      motivo: rechazada
+          ? motivo ?? 'El servidor no indicó el motivo.'
+          : 'El servidor falló varias veces y ya no se reintenta sola. Antes de '
+                'volver a cargarla, revisa en Ventas que no figure.',
+      cliente: _clientes
+          .where((cliente) => cliente.id == payload['cliente_id'])
+          .firstOrNull
+          ?.nombre,
+      creadaEn: DateTime.tryParse(fila.creadoEn),
+    );
   }
 
   @override
@@ -319,19 +382,17 @@ class RepositorioHttp implements Repositorio {
     final filas = await db.leerVentas();
     return [
       for (final fila in filas)
+        // Estas no son comprobantes; las muestra `observarVentasNoRegistradas`.
+        if (fila.estado != 'RECHAZADA' && fila.estado != 'EN_ATENCION')
         ComprobanteVenta(
           id: fila.id,
           tipo: TipoVenta.values.byName(fila.tipo),
           total: fila.total == null
               ? Decimal.zero
               : Decimal.parse(fila.total!),
-          estado: fila.estado == 'RECHAZADA'
-              ? EstadoComprobante.RECHAZADA
-              : fila.estado == 'EN_ATENCION'
-                  ? EstadoComprobante.EN_ATENCION
-                  : fila.serie == null
-                      ? EstadoComprobante.SIN_NUMERO
-                      : EstadoComprobante.EN_COLA,
+          estado: fila.serie == null
+              ? EstadoComprobante.SIN_NUMERO
+              : EstadoComprobante.EN_COLA,
           serie: fila.serie,
           correlativo: fila.correlativo,
           fechaEmision: fila.fechaEmision == null
@@ -377,6 +438,10 @@ class RepositorioHttp implements Repositorio {
         final respuesta = await _dio.post<Map<String, dynamic>>(
           'ventas',
           data: jsonDecodeMap(pendiente.payload),
+          options: Options(
+            sendTimeout: esperaEnvio,
+            receiveTimeout: esperaEnvio,
+          ),
         );
         final cuerpo = respuesta.data;
         if (cuerpo != null) {
@@ -403,6 +468,9 @@ class RepositorioHttp implements Repositorio {
         // RECHAZADA y fuera de la cola para siempre. Se quedan PENDIENTE: el
         // 401 ya hace que la app pida iniciar sesión, y al volver se reintentan.
         if (estado == 401 || estado == 403) return buscado;
+        // 408 (tardó demasiado) y 429 (demasiados pedidos) son 4xx pero hablan
+        // del momento, no de la venta: se reintenta después, como sin red.
+        if (estado == 408 || estado == 429) return buscado;
         if (estado == 400 ||
             estado == 422 ||
             (estado != null && estado >= 400 && estado < 500)) {

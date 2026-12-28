@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:decimal/decimal.dart';
@@ -478,4 +479,60 @@ void main() {
     expect(comprobante, isNull);
     expect(await db.contarPendientes(), 1);
   });
+
+  test(
+    'si el servidor no contesta, el envío se corta y se reintenta con el mismo id',
+    () async {
+      // Con el Dio de producción y un servidor de verdad que acepta y calla.
+      final http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => http.close(force: true));
+      final ids = <String>[];
+      http.listen((pedido) async {
+        final cuerpo = jsonDecode(await utf8.decoder.bind(pedido).join());
+        ids.add((cuerpo as Map)['id'] as String);
+        if (ids.length == 1) return;
+        pedido.response
+          ..statusCode = 200
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode({
+              'id': ids.last,
+              'tipo': 'BOLETA',
+              'estado': 'NUMERADA',
+              'serie': 'B001',
+              'correlativo': 1,
+              'total': '24.00',
+            }),
+          );
+        await pedido.response.close();
+      });
+      final base = AppDatabase(NativeDatabase.memory());
+      addTearDown(base.close);
+      final repo = RepositorioHttp(
+        db: base,
+        baseUrl: 'http://127.0.0.1:${http.port}',
+        almacenToken: TokenMemoria()..valor = 'jwt',
+        esperaEnvio: const Duration(milliseconds: 500),
+      );
+      addTearDown(repo.dispose);
+
+      final primero = await repo
+          .guardarVentaOffline(
+            VentaNueva(
+              id: 'v',
+              tipo: TipoVenta.BOLETA,
+              clienteId: 'c',
+              formaPago: FormaPago.CONTADO,
+              items: const [],
+            ),
+          )
+          .timeout(const Duration(seconds: 10));
+      expect(primero, isNull);
+      expect(await repo.contarVentasPendientes(), 1);
+
+      await repo.intentarSincronizar();
+      expect(await repo.contarVentasPendientes(), 0);
+      expect(ids, ['v', 'v']);
+    },
+  );
 }

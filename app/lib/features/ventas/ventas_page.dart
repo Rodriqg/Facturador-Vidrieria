@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/modelos.dart';
 import '../../core/repositorio.dart';
+import 'aviso_ventas_no_registradas.dart';
 
 class VentasPage extends ConsumerStatefulWidget {
   const VentasPage({super.key});
@@ -51,16 +52,29 @@ class _VentasPageState extends ConsumerState<VentasPage> {
       body: RefreshIndicator(
         onRefresh: _cargar,
         child: ventas == null
-            ? const Center(child: CircularProgressIndicator())
+            ? ListView(
+                padding: const EdgeInsets.all(16),
+                children: const [
+                  AvisoVentasNoRegistradas(),
+                  Center(child: CircularProgressIndicator()),
+                ],
+              )
             : ventas.isEmpty
-                ? const ListTile(title: Text('Todavía no hay ventas'))
+                ? ListView(
+                    padding: const EdgeInsets.all(16),
+                    children: const [
+                      AvisoVentasNoRegistradas(),
+                      ListTile(title: Text('Todavía no hay ventas')),
+                    ],
+                  )
                 : ListView.separated(
                     physics: const AlwaysScrollableScrollPhysics(),
                     padding: const EdgeInsets.all(16),
-                    itemCount: ventas.length,
+                    itemCount: ventas.length + 1,
                     separatorBuilder: (_, _) => const SizedBox(height: 8),
                     itemBuilder: (context, index) {
-                      final venta = ventas[index];
+                      if (index == 0) return const AvisoVentasNoRegistradas();
+                      final venta = ventas[index - 1];
                       final fecha = venta.fechaEmision;
                       final fechaTexto = fecha == null
                           ? 'Sin fecha fiscal'

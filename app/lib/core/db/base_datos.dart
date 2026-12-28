@@ -162,6 +162,30 @@ class AppDatabase extends _$AppDatabase {
         .write(const VentasLocalesCompanion(estado: Value('EN_ATENCION')));
   }
 
+  /// Ventas que salieron de la cola sin registrarse, con el motivo guardado.
+  /// Manda el estado de la venta y no el de la cola: si después el servidor la
+  /// lista, `guardarRespuestaServidor` la corrige y deja de avisarse.
+  Stream<List<(VentasLocale, String?)>> observarNoRegistradas() {
+    final consulta =
+        select(ventasLocales).join([
+            innerJoin(
+              colaSincronizacion,
+              colaSincronizacion.ventaId.equalsExp(ventasLocales.id),
+            ),
+          ])
+          ..where(ventasLocales.estado.isIn(['RECHAZADA', 'EN_ATENCION']))
+          ..orderBy([OrderingTerm.desc(ventasLocales.creadoEn)]);
+    return consulta.watch().map(
+      (filas) => [
+        for (final fila in filas)
+          (
+            fila.readTable(ventasLocales),
+            fila.readTable(colaSincronizacion).ultimoIntento,
+          ),
+      ],
+    );
+  }
+
   Future<List<VentasLocale>> leerVentas() => (select(
     ventasLocales,
   )..orderBy([(fila) => OrderingTerm.desc(fila.creadoEn)])).get();
