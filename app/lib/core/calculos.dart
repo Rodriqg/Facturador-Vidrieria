@@ -50,6 +50,52 @@ List<Decimal> repartirMontosCuotas(Decimal total, int n) {
   return cuotas;
 }
 
+const maximoCuotas = 120;
+
+/// Por qué no se puede repartir [total] en las cuotas que dice [texto], o
+/// `null` si se puede. El mensaje va junto al campo: nunca se corrige el número
+/// en silencio.
+String? errorNumeroCuotas(String texto, Decimal total) {
+  final n = RegExp(r'^\d+$').hasMatch(texto.trim())
+      ? int.tryParse(texto.trim())
+      : null;
+  if (n == null || n < 1 || n > maximoCuotas) {
+    return 'Escribe un número entero de 1 a $maximoCuotas.';
+  }
+  if (total <= Decimal.zero) {
+    return 'Agrega ítems con importe para calcular las cuotas.';
+  }
+  // Con un total chico, el redondeo deja cuotas en cero o la última negativa.
+  if (repartirMontosCuotas(total, n).any((monto) => monto <= Decimal.zero)) {
+    return 'S/ ${total.toStringAsFixed(2)} no alcanza para $n cuotas. '
+        'Usa menos cuotas.';
+  }
+  return null;
+}
+
+/// Mismo día [meses] después; si ese mes no lo tiene, su último día
+/// (31 ene → 28 o 29 feb). Devuelve la medianoche local, sin hora.
+DateTime sumarMeses(DateTime fecha, int meses) {
+  final ultimoDia = DateTime(fecha.year, fecha.month + meses + 1, 0).day;
+  return DateTime(
+    fecha.year,
+    fecha.month + meses,
+    fecha.day > ultimoDia ? ultimoDia : fecha.day,
+  );
+}
+
+/// Cada cuota vence después de la anterior, y la primera después de [hoy].
+String? errorFechaCuota(List<DateTime> fechas, int indice, DateTime hoy) {
+  if (indice > 0) {
+    return fechas[indice].isAfter(fechas[indice - 1])
+        ? null
+        : 'Debe vencer después de la cuota $indice.';
+  }
+  return fechas.first.isAfter(DateTime(hoy.year, hoy.month, hoy.day))
+      ? null
+      : 'Debe vencer después de hoy.';
+}
+
 TotalesVenta calcularTotales({
   required Iterable<Decimal> importesConIgv,
 }) {

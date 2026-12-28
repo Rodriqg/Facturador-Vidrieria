@@ -1,5 +1,6 @@
 import 'package:decimal/decimal.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:uuid/uuid.dart';
@@ -34,6 +35,11 @@ class _NuevaVentaPageState extends ConsumerState<NuevaVentaPage> {
   final items = <VentaItemNueva>[];
   final cantidades = <String, Decimal>{};
   FormaPago formaPago = FormaPago.CONTADO;
+  // Fija mientras se arma la venta: si se recalculara al confirmar, pasada la
+  // medianoche se enviarían fechas distintas de las que se vieron.
+  DateTime fechaBaseCuotas = DateTime.now();
+  // Vencimientos que el usuario cambió a mano, por índice de cuota.
+  final fechasElegidas = <int, DateTime>{};
 
   TipoVenta get tipo => widget.tipo == 'factura'
       ? TipoVenta.FACTURA
@@ -70,6 +76,92 @@ class _NuevaVentaPageState extends ConsumerState<NuevaVentaPage> {
       .toList();
 
   TotalesVenta get totales => calcularTotales(importesConIgv: importes);
+
+  String? get errorCuotas =>
+      errorNumeroCuotas(numeroCuotasController.text, totales.total);
+
+  /// Única fuente de las cuotas: la pantalla muestra y `_confirmar` envía esto.
+  List<Cuota> get cuotas {
+    if (formaPago != FormaPago.CREDITO || errorCuotas != null) return const [];
+    final montos = repartirMontosCuotas(
+      totales.total,
+      int.parse(numeroCuotasController.text.trim()),
+    );
+    return [
+      for (var i = 0; i < montos.length; i++)
+        Cuota(
+          numero: i + 1,
+          monto: montos[i],
+          fechaVencimiento:
+              fechasElegidas[i] ?? sumarMeses(fechaBaseCuotas, i + 1),
+        ),
+    ];
+  }
+
+  bool _cuotasValidas() {
+    if (formaPago != FormaPago.CREDITO) return true;
+    if (errorCuotas != null) return false;
+    final fechas = [for (final cuota in cuotas) cuota.fechaVencimiento];
+    final hoy = DateTime.now();
+    return [
+      for (var i = 0; i < fechas.length; i++) errorFechaCuota(fechas, i, hoy),
+    ].every((error) => error == null);
+  }
+
+  Future<void> _cambiarFecha(int indice, DateTime actual) async {
+    final hoy = DateTime.now();
+    final manana = DateTime(hoy.year, hoy.month, hoy.day + 1);
+    final elegida = await showDatePicker(
+      context: context,
+      initialDate: actual.isBefore(manana) ? manana : actual,
+      firstDate: manana,
+      lastDate: DateTime(hoy.year + 20, 12, 31),
+      // Solo calendario: tipeada, 03/04 se presta a confundir día y mes.
+      initialEntryMode: DatePickerEntryMode.calendarOnly,
+      helpText: 'Vencimiento de la cuota ${indice + 1}',
+      cancelText: 'Cancelar',
+      confirmText: 'Aceptar',
+      builder: (ctx, calendario) => Localizations.override(
+        context: ctx,
+        locale: const Locale('es', 'PE'),
+        delegates: GlobalMaterialLocalizations.delegates,
+        child: calendario,
+      ),
+    );
+    if (elegida == null || !mounted) return;
+    setState(() => fechasElegidas[indice] = elegida);
+  }
+
+  List<Widget> _filasCuotas() {
+    final lista = cuotas;
+    final fechas = [for (final cuota in lista) cuota.fechaVencimiento];
+    final hoy = DateTime.now();
+    final suma = lista.fold(Decimal.zero, (suma, cuota) => suma + cuota.monto);
+    return [
+      for (var i = 0; i < lista.length; i++)
+        _filaCuota(lista[i], errorFechaCuota(fechas, i, hoy)),
+      if (lista.isNotEmpty)
+        Text('Suma de cuotas: S/ ${suma.toStringAsFixed(2)}'),
+    ];
+  }
+
+  Widget _filaCuota(Cuota cuota, String? error) {
+    final fecha = cuota.fechaVencimiento;
+    final dia = fecha.day.toString().padLeft(2, '0');
+    final mes = fecha.month.toString().padLeft(2, '0');
+    return ListTile(
+      leading: const Icon(Icons.edit_calendar),
+      title: Text('Cuota ${cuota.numero}'),
+      subtitle: Text(
+        'Vence $dia/$mes/${fecha.year}${error == null ? '' : '\n$error'}',
+        style: error == null
+            ? null
+            : TextStyle(color: Theme.of(context).colorScheme.error),
+      ),
+      trailing: Text('S/ ${cuota.monto.toStringAsFixed(2)}'),
+      onTap: () => _cambiarFecha(cuota.numero - 1, fecha),
+    );
+  }
 
   void _validarFactura() {
     if (tipo == TipoVenta.FACTURA &&
@@ -109,6 +201,12 @@ class _NuevaVentaPageState extends ConsumerState<NuevaVentaPage> {
       );
       return;
     }
+    if (!_cuotasValidas()) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Revisa las cuotas antes de confirmar.')),
+      );
+      return;
+    }
     if (totales.total > Decimal.parse('2000.00')) {
       await showDialog<void>(
         context: context,
@@ -127,21 +225,6 @@ class _NuevaVentaPageState extends ConsumerState<NuevaVentaPage> {
         ),
       );
     }
-    final cantidadCuotas = formaPago == FormaPago.CREDITO
-        ? (int.tryParse(numeroCuotasController.text) ?? 1).clamp(1, 120)
-        : 0;
-    final montosCuotas = formaPago == FormaPago.CREDITO
-        ? repartirMontosCuotas(totales.total, cantidadCuotas)
-        : const <Decimal>[];
-    final fechaBase = DateTime.now();
-    final cuotas = [
-      for (var i = 0; i < montosCuotas.length; i++)
-        Cuota(
-          numero: i + 1,
-          monto: montosCuotas[i],
-          fechaVencimiento: _sumarMeses(fechaBase, i + 1),
-        ),
-    ];
     final venta = VentaNueva(
       id: const Uuid().v4(),
       tipo: tipo,
@@ -188,16 +271,6 @@ class _NuevaVentaPageState extends ConsumerState<NuevaVentaPage> {
             total: totales.total,
             estado: EstadoComprobante.EN_COLA,
           ),
-    );
-  }
-
-  DateTime _sumarMeses(DateTime fecha, int meses) {
-    final primerDia = DateTime(fecha.year, fecha.month + meses, 1);
-    final ultimoDia = DateTime(primerDia.year, primerDia.month + 1, 0).day;
-    return DateTime(
-      primerDia.year,
-      primerDia.month,
-      fecha.day > ultimoDia ? ultimoDia : fecha.day,
     );
   }
 
@@ -486,30 +559,26 @@ class _NuevaVentaPageState extends ConsumerState<NuevaVentaPage> {
                 child: Text('Crédito'),
               ),
             ],
-            onChanged: (valor) => setState(() => formaPago = valor!),
+            onChanged: (valor) => setState(() {
+              formaPago = valor!;
+              fechaBaseCuotas = DateTime.now();
+            }),
           ),
           if (formaPago == FormaPago.CREDITO) ...[
             const SizedBox(height: 12),
             TextField(
               controller: numeroCuotasController,
               keyboardType: TextInputType.number,
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: 'Número de cuotas',
-                helperText: 'Mínimo 1, máximo 120',
+                helperText: 'Mínimo 1, máximo $maximoCuotas',
+                errorText: errorCuotas,
+                errorMaxLines: 2,
               ),
-              onChanged: (_) => setState(() {}),
+              // Otro número de cuotas es otra propuesta: fechas nuevas.
+              onChanged: (_) => setState(fechasElegidas.clear),
             ),
-            for (var i = 0;
-                i < (int.tryParse(numeroCuotasController.text) ?? 1).clamp(1, 120);
-                i++)
-              ListTile(
-                dense: true,
-                title: Text('Cuota ${i + 1}'),
-                trailing: Text(
-                  'S/ ${repartirMontosCuotas(total.total, (int.tryParse(numeroCuotasController.text) ?? 1).clamp(1, 120))[i].toStringAsFixed(2)}',
-                ),
-              ),
-            Text('Suma de cuotas: S/ ${total.total.toStringAsFixed(2)}'),
+            ..._filasCuotas(),
           ],
           const SizedBox(height: 12),
           FilledButton(
