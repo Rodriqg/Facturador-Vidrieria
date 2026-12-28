@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../../core/modelos.dart';
 import '../../core/repositorio.dart';
+import '../../core/repositorio_http.dart' show ErrorApi;
 import '../../core/validacion_documento.dart';
 
 Cliente clienteConCambiosDelFormulario({
@@ -93,6 +94,13 @@ class _ClientesPageState extends ConsumerState<ClientesPage> {
     var frecuente = original?.frecuente ?? false;
     String? errorNombre;
     String? errorDocumento;
+    String? errorDireccion;
+    String? errorTelefono;
+    String? errorGeneral;
+    var guardando = false;
+    // Un solo id por hoja: si la respuesta se pierde, el reintento es idempotente
+    // y no crea otro.
+    final id = original?.id ?? const Uuid().v4();
     final repo = ref.read(repositorioProvider);
     await showModalBottomSheet<void>(
       context: context,
@@ -149,15 +157,17 @@ class _ClientesPageState extends ConsumerState<ClientesPage> {
                       ),
                       TextField(
                         controller: direccion,
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: 'Dirección (opcional)',
+                          errorText: errorDireccion,
                         ),
                       ),
                       TextField(
                         controller: telefono,
                         keyboardType: TextInputType.phone,
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: 'Teléfono (opcional)',
+                          errorText: errorTelefono,
                         ),
                       ),
                       CheckboxListTile(
@@ -171,6 +181,15 @@ class _ClientesPageState extends ConsumerState<ClientesPage> {
                   ),
                 ),
               ),
+              // Fuera del scroll, junto a los botones: siempre a la vista.
+              if (errorGeneral != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  child: Text(
+                    errorGeneral!,
+                    style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+                  ),
+                ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
                 child: Row(
@@ -184,34 +203,65 @@ class _ClientesPageState extends ConsumerState<ClientesPage> {
                     const SizedBox(width: 12),
                     Expanded(
                       child: FilledButton(
-                        onPressed: () {
-                          final errDoc = validarDocumento(tipo, documento.text);
-                          final errNom = nombre.text.trim().isEmpty
-                              ? 'Escribe el nombre del cliente.'
-                              : null;
-                          if (errDoc != null || errNom != null) {
-                            setModal(() {
-                              errorDocumento = errDoc;
-                              errorNombre = errNom;
-                            });
-                            return;
-                          }
-                          setModal(() {
-                            errorDocumento = null;
-                            errorNombre = null;
-                          });
-                          _guardar(
-                            ctx,
-                            repo,
-                            original,
-                            tipo,
-                            frecuente,
-                            nombre,
-                            documento,
-                            direccion,
-                            telefono,
-                          );
-                        },
+                        onPressed: guardando
+                            ? null
+                            : () async {
+                                // Dos toques pueden llegar antes del redibujado.
+                                if (guardando) return;
+                                final errDoc = validarDocumento(
+                                  tipo,
+                                  documento.text,
+                                );
+                                final errNom = nombre.text.trim().isEmpty
+                                    ? 'Escribe el nombre del cliente.'
+                                    : null;
+                                final valido = errDoc == null && errNom == null;
+                                setModal(() {
+                                  errorDocumento = errDoc;
+                                  errorNombre = errNom;
+                                  errorDireccion = null;
+                                  errorTelefono = null;
+                                  errorGeneral = null;
+                                  guardando = valido;
+                                });
+                                if (!valido) return;
+                                try {
+                                  await _guardar(
+                                    ctx,
+                                    repo,
+                                    original,
+                                    id,
+                                    tipo,
+                                    frecuente,
+                                    nombre,
+                                    documento,
+                                    direccion,
+                                    telefono,
+                                  );
+                                } catch (error) {
+                                  if (!ctx.mounted) return;
+                                  setModal(() {
+                                    guardando = false;
+                                    if (error is! ErrorApi) {
+                                      errorGeneral =
+                                          'No se pudo guardar. Inténtalo de nuevo.';
+                                      return;
+                                    }
+                                    errorDocumento =
+                                        error.campos['numero_documento'];
+                                    errorNombre = error.campos['nombre'];
+                                    errorDireccion = error.campos['direccion'];
+                                    errorTelefono = error.campos['telefono'];
+                                    errorGeneral = error.mensajeGeneral({
+                                      if (tipo != TipoDocumento.SIN_DOCUMENTO)
+                                        'numero_documento',
+                                      'nombre',
+                                      'direccion',
+                                      'telefono',
+                                    });
+                                  });
+                                }
+                              },
                         child: const Text('Guardar'),
                       ),
                     ),
@@ -229,6 +279,7 @@ class _ClientesPageState extends ConsumerState<ClientesPage> {
     BuildContext ctx,
     Repositorio repo,
     Cliente? original,
+    String id,
     TipoDocumento tipo,
     bool frecuente,
     TextEditingController nombre,
@@ -240,7 +291,7 @@ class _ClientesPageState extends ConsumerState<ClientesPage> {
     await repo.guardarCliente(
       clienteConCambiosDelFormulario(
         original: original,
-        id: original?.id ?? const Uuid().v4(),
+        id: id,
         tipoDocumento: tipo,
         numeroDocumento: tipo == TipoDocumento.SIN_DOCUMENTO
             ? null
@@ -252,7 +303,8 @@ class _ClientesPageState extends ConsumerState<ClientesPage> {
         ahora: ahora,
       ),
     );
-    if (ctx.mounted) Navigator.pop(ctx);
+    // Si ya tocó Cancelar, la hoja se está cerrando: otro pop sacaría la página.
+    if (ctx.mounted && ModalRoute.of(ctx)!.isCurrent) Navigator.pop(ctx);
     if (mounted) setState(() {});
   }
 }

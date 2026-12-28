@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../../core/modelos.dart';
 import '../../core/repositorio.dart';
+import '../../core/repositorio_http.dart' show ErrorApi;
 
 Producto productoConCambiosDelFormulario({
   required Producto? original,
@@ -85,7 +86,13 @@ class _ProductosPageState extends ConsumerState<ProductosPage> {
     );
     var tipo = original?.tipoPrecio ?? TipoPrecio.POR_UNIDAD;
     String? errorNombre;
+    String? errorCodigo;
     String? errorPrecio;
+    String? errorGeneral;
+    var guardando = false;
+    // Un solo id por hoja: si la respuesta se pierde, el reintento es idempotente
+    // y no crea otro.
+    final id = original?.id ?? const Uuid().v4();
     final repo = ref.read(repositorioProvider);
     await showModalBottomSheet<void>(
       context: context,
@@ -118,8 +125,9 @@ class _ProductosPageState extends ConsumerState<ProductosPage> {
                       ),
                       TextField(
                         controller: codigo,
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: 'Código (opcional)',
+                          errorText: errorCodigo,
                         ),
                       ),
                       DropdownButtonFormField<TipoPrecio>(
@@ -155,6 +163,15 @@ class _ProductosPageState extends ConsumerState<ProductosPage> {
                   ),
                 ),
               ),
+              // Fuera del scroll, junto a los botones: siempre a la vista.
+              if (errorGeneral != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  child: Text(
+                    errorGeneral!,
+                    style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+                  ),
+                ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
                 child: Row(
@@ -168,43 +185,68 @@ class _ProductosPageState extends ConsumerState<ProductosPage> {
                     const SizedBox(width: 12),
                     Expanded(
                       child: FilledButton(
-                        onPressed: () {
-                          Decimal? valor;
-                          try {
-                            valor = Decimal.parse(
-                              precio.text.replaceAll(',', '.'),
-                            );
-                          } catch (_) {
-                            valor = null;
-                          }
-                          final errNombre = nombre.text.trim().isEmpty
-                              ? 'Escribe el nombre del producto.'
-                              : null;
-                          final errPrecio =
-                              valor == null || valor < Decimal.zero
-                              ? 'Escribe un precio válido.'
-                              : null;
-                          if (errNombre != null || errPrecio != null) {
-                            setModal(() {
-                              errorNombre = errNombre;
-                              errorPrecio = errPrecio;
-                            });
-                            return;
-                          }
-                          setModal(() {
-                            errorNombre = null;
-                            errorPrecio = null;
-                          });
-                          _guardar(
-                            ctx,
-                            repo,
-                            original,
-                            nombre,
-                            codigo,
-                            precio,
-                            tipo,
-                          );
-                        },
+                        onPressed: guardando
+                            ? null
+                            : () async {
+                                // Dos toques pueden llegar antes del redibujado.
+                                if (guardando) return;
+                                Decimal? valor;
+                                try {
+                                  valor = Decimal.parse(
+                                    precio.text.replaceAll(',', '.'),
+                                  );
+                                } catch (_) {
+                                  valor = null;
+                                }
+                                final errNombre = nombre.text.trim().isEmpty
+                                    ? 'Escribe el nombre del producto.'
+                                    : null;
+                                final errPrecio =
+                                    valor == null || valor < Decimal.zero
+                                    ? 'Escribe un precio válido.'
+                                    : null;
+                                final valido =
+                                    errNombre == null && errPrecio == null;
+                                setModal(() {
+                                  errorNombre = errNombre;
+                                  errorCodigo = null;
+                                  errorPrecio = errPrecio;
+                                  errorGeneral = null;
+                                  guardando = valido;
+                                });
+                                if (!valido) return;
+                                try {
+                                  await _guardar(
+                                    ctx,
+                                    repo,
+                                    original,
+                                    id,
+                                    nombre,
+                                    codigo,
+                                    precio,
+                                    tipo,
+                                  );
+                                } catch (error) {
+                                  if (!ctx.mounted) return;
+                                  setModal(() {
+                                    guardando = false;
+                                    if (error is! ErrorApi) {
+                                      errorGeneral =
+                                          'No se pudo guardar. Inténtalo de nuevo.';
+                                      return;
+                                    }
+                                    errorNombre = error.campos['nombre'];
+                                    errorCodigo = error.campos['codigo'];
+                                    errorPrecio =
+                                        error.campos['precio_con_igv'];
+                                    errorGeneral = error.mensajeGeneral({
+                                      'nombre',
+                                      'codigo',
+                                      'precio_con_igv',
+                                    });
+                                  });
+                                }
+                              },
                         child: const Text('Guardar'),
                       ),
                     ),
@@ -222,6 +264,7 @@ class _ProductosPageState extends ConsumerState<ProductosPage> {
     BuildContext ctx,
     Repositorio repo,
     Producto? original,
+    String id,
     TextEditingController nombre,
     TextEditingController codigo,
     TextEditingController precio,
@@ -232,7 +275,7 @@ class _ProductosPageState extends ConsumerState<ProductosPage> {
     await repo.guardarProducto(
       productoConCambiosDelFormulario(
         original: original,
-        id: original?.id ?? const Uuid().v4(),
+        id: id,
         codigo: codigo.text.trim().isEmpty ? null : codigo.text.trim(),
         nombre: nombre.text.trim(),
         tipoPrecio: tipo,
@@ -240,7 +283,8 @@ class _ProductosPageState extends ConsumerState<ProductosPage> {
         ahora: ahora,
       ),
     );
-    if (ctx.mounted) Navigator.pop(ctx);
+    // Si ya tocó Cancelar, la hoja se está cerrando: otro pop sacaría la página.
+    if (ctx.mounted && ModalRoute.of(ctx)!.isCurrent) Navigator.pop(ctx);
     if (mounted) setState(() {});
   }
 }
