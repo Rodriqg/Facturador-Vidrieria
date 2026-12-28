@@ -228,9 +228,8 @@ class _ProductosPageState extends ConsumerState<ProductosPage> {
                                     : null;
                                 setModal(() {
                                   errores = {
-                                    if (errNombre != null) 'nombre': errNombre,
-                                    if (errPrecio != null)
-                                      'precio_con_igv': errPrecio,
+                                    'nombre': ?errNombre,
+                                    'precio_con_igv': ?errPrecio,
                                   };
                                   errorGeneral = null;
                                   guardando = errores.isEmpty;

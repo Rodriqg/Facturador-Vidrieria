@@ -115,7 +115,8 @@ void _prueba(String nombre, Future<void> Function(WidgetTester) cuerpo) =>
         await cuerpo(tester);
       } finally {
         await tester.pumpWidget(const SizedBox());
-        await tester.pump();
+        // Con duración: `pump()` a secas no avanza el reloj ni dispara Timers.
+        await tester.pump(Duration.zero);
       }
     });
 

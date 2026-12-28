@@ -236,9 +236,8 @@ class _ClientesPageState extends ConsumerState<ClientesPage> {
                                     : null;
                                 setModal(() {
                                   errores = {
-                                    if (errDoc != null)
-                                      'numero_documento': errDoc,
-                                    if (errNom != null) 'nombre': errNom,
+                                    'numero_documento': ?errDoc,
+                                    'nombre': ?errNom,
                                   };
                                   errorGeneral = null;
                                   guardando = errores.isEmpty;
