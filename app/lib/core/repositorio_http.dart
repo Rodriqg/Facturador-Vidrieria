@@ -653,6 +653,17 @@ class RepositorioHttp implements Repositorio {
         estado: 409,
       );
     }
+    // El servidor guardó un intento anterior cuya respuesta se perdió, y después
+    // se cambiaron los datos. Reintentar no sirve: hay que decir cómo seguir. La
+    // lista se vuelve a bajar al abrir la app.
+    if (estado == 409 && mensaje == 'El id ya existe con otro contenido') {
+      return const ErrorApi(
+        'Ya se guardó en un intento anterior, con los datos de antes. '
+        'Cancela, cierra la app por completo y vuelve a abrirla: '
+        'lo verás en la lista para corregirlo.',
+        estado: 409,
+      );
+    }
     return ErrorApi(
       mensaje is String ? mensaje : 'No se pudo completar la solicitud.',
       estado: estado,

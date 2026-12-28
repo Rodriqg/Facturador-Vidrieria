@@ -92,10 +92,8 @@ class _ClientesPageState extends ConsumerState<ClientesPage> {
     final telefono = TextEditingController(text: original?.telefono ?? '');
     var tipo = original?.tipoDocumento ?? TipoDocumento.DNI;
     var frecuente = original?.frecuente ?? false;
-    String? errorNombre;
-    String? errorDocumento;
-    String? errorDireccion;
-    String? errorTelefono;
+    // Por nombre de campo del contrato, igual que `ErrorApi.campos`.
+    var errores = const <String, String>{};
     String? errorGeneral;
     var guardando = false;
     // Un solo id por hoja: si la respuesta se pierde, el reintento es idempotente
@@ -120,76 +118,97 @@ class _ClientesPageState extends ConsumerState<ClientesPage> {
                 ),
               ),
               Expanded(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Column(
+                child: LayoutBuilder(
+                  builder: (_, espacio) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      DropdownButtonFormField<TipoDocumento>(
-                        initialValue: tipo,
-                        decoration: const InputDecoration(
-                          labelText: 'Tipo de documento',
-                        ),
-                        items: TipoDocumento.values
-                            .map(
-                              (t) => DropdownMenuItem(
-                                value: t,
-                                child: Text(t.name),
+                      Expanded(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: Column(
+                            children: [
+                              DropdownButtonFormField<TipoDocumento>(
+                                initialValue: tipo,
+                                isExpanded: true,
+                                decoration: const InputDecoration(
+                                  labelText: 'Tipo de documento',
+                                ),
+                                items: TipoDocumento.values
+                                    .map(
+                                      (t) => DropdownMenuItem(
+                                        value: t,
+                                        child: Text(t.name),
+                                      ),
+                                    )
+                                    .toList(),
+                                onChanged: (v) => setModal(() => tipo = v!),
                               ),
-                            )
-                            .toList(),
-                        onChanged: (v) => setModal(() => tipo = v!),
-                      ),
-                      if (tipo != TipoDocumento.SIN_DOCUMENTO)
-                        TextField(
-                          controller: documento,
-                          keyboardType: TextInputType.number,
-                          decoration: InputDecoration(
-                            labelText: 'Número de documento',
-                            errorText: errorDocumento,
+                              if (tipo != TipoDocumento.SIN_DOCUMENTO)
+                                TextField(
+                                  controller: documento,
+                                  keyboardType: TextInputType.number,
+                                  decoration: InputDecoration(
+                                    labelText: 'Número de documento',
+                                    errorText: errores['numero_documento'],
+                                  ),
+                                ),
+                              TextField(
+                                controller: nombre,
+                                decoration: InputDecoration(
+                                  labelText: 'Nombre o razón social',
+                                  errorText: errores['nombre'],
+                                ),
+                              ),
+                              TextField(
+                                controller: direccion,
+                                decoration: InputDecoration(
+                                  labelText: 'Dirección (opcional)',
+                                  errorText: errores['direccion'],
+                                ),
+                              ),
+                              TextField(
+                                controller: telefono,
+                                keyboardType: TextInputType.phone,
+                                decoration: InputDecoration(
+                                  labelText: 'Teléfono (opcional)',
+                                  errorText: errores['telefono'],
+                                ),
+                              ),
+                              CheckboxListTile(
+                                value: frecuente,
+                                onChanged: (v) =>
+                                    setModal(() => frecuente = v ?? false),
+                                title: const Text('Cliente frecuente'),
+                                contentPadding: EdgeInsets.zero,
+                              ),
+                            ],
                           ),
                         ),
-                      TextField(
-                        controller: nombre,
-                        decoration: InputDecoration(
-                          labelText: 'Nombre o razón social',
-                          errorText: errorNombre,
+                      ),
+                      // Fuera del scroll del formulario, junto a los botones.
+                      if (errorGeneral != null)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                          // Con tope: un mensaje largo con letra grande no puede empujar
+                          // los botones fuera de la hoja.
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxHeight: espacio.maxHeight * 0.6,
+                            ),
+                            child: SingleChildScrollView(
+                              child: Text(
+                                errorGeneral!,
+                                style: TextStyle(
+                                  color: Theme.of(ctx).colorScheme.error,
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
-                      TextField(
-                        controller: direccion,
-                        decoration: InputDecoration(
-                          labelText: 'Dirección (opcional)',
-                          errorText: errorDireccion,
-                        ),
-                      ),
-                      TextField(
-                        controller: telefono,
-                        keyboardType: TextInputType.phone,
-                        decoration: InputDecoration(
-                          labelText: 'Teléfono (opcional)',
-                          errorText: errorTelefono,
-                        ),
-                      ),
-                      CheckboxListTile(
-                        value: frecuente,
-                        onChanged: (v) =>
-                            setModal(() => frecuente = v ?? false),
-                        title: const Text('Cliente frecuente'),
-                        contentPadding: EdgeInsets.zero,
-                      ),
                     ],
                   ),
                 ),
               ),
-              // Fuera del scroll, junto a los botones: siempre a la vista.
-              if (errorGeneral != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                  child: Text(
-                    errorGeneral!,
-                    style: TextStyle(color: Theme.of(ctx).colorScheme.error),
-                  ),
-                ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
                 child: Row(
@@ -215,16 +234,16 @@ class _ClientesPageState extends ConsumerState<ClientesPage> {
                                 final errNom = nombre.text.trim().isEmpty
                                     ? 'Escribe el nombre del cliente.'
                                     : null;
-                                final valido = errDoc == null && errNom == null;
                                 setModal(() {
-                                  errorDocumento = errDoc;
-                                  errorNombre = errNom;
-                                  errorDireccion = null;
-                                  errorTelefono = null;
+                                  errores = {
+                                    if (errDoc != null)
+                                      'numero_documento': errDoc,
+                                    if (errNom != null) 'nombre': errNom,
+                                  };
                                   errorGeneral = null;
-                                  guardando = valido;
+                                  guardando = errores.isEmpty;
                                 });
-                                if (!valido) return;
+                                if (!guardando) return;
                                 try {
                                   await _guardar(
                                     ctx,
@@ -242,23 +261,19 @@ class _ClientesPageState extends ConsumerState<ClientesPage> {
                                   if (!ctx.mounted) return;
                                   setModal(() {
                                     guardando = false;
-                                    if (error is! ErrorApi) {
-                                      errorGeneral =
-                                          'No se pudo guardar. Inténtalo de nuevo.';
-                                      return;
-                                    }
-                                    errorDocumento =
-                                        error.campos['numero_documento'];
-                                    errorNombre = error.campos['nombre'];
-                                    errorDireccion = error.campos['direccion'];
-                                    errorTelefono = error.campos['telefono'];
-                                    errorGeneral = error.mensajeGeneral({
-                                      if (tipo != TipoDocumento.SIN_DOCUMENTO)
-                                        'numero_documento',
-                                      'nombre',
-                                      'direccion',
-                                      'telefono',
-                                    });
+                                    errores = error is ErrorApi
+                                        ? error.campos
+                                        : const {};
+                                    errorGeneral = error is ErrorApi
+                                        ? error.mensajeGeneral({
+                                            if (tipo !=
+                                                TipoDocumento.SIN_DOCUMENTO)
+                                              'numero_documento',
+                                            'nombre',
+                                            'direccion',
+                                            'telefono',
+                                          })
+                                        : 'No se pudo guardar. Inténtalo de nuevo.';
                                   });
                                 }
                               },

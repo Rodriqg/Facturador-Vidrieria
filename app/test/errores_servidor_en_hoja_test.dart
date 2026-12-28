@@ -105,6 +105,20 @@ Finder _errorDeCampo(String etiqueta, String error) => find.descendant(
   matching: find.text(error),
 );
 
+/// Desmonta la app dentro de la prueba. Drift difiere con un `Timer` el cierre
+/// de cada consulta observada (Inicio puede tener una); si el árbol lo desmonta
+/// el final de la prueba, ese Timer queda en un reloj falso que ya nadie avanza y
+/// `db.close()` lo espera para siempre.
+void _prueba(String nombre, Future<void> Function(WidgetTester) cuerpo) =>
+    testWidgets(nombre, (tester) async {
+      try {
+        await cuerpo(tester);
+      } finally {
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+      }
+    });
+
 /// Lo que cambia entre las dos pantallas.
 class _Caso {
   const _Caso({
@@ -113,8 +127,7 @@ class _Caso {
     required this.etiquetaNombre,
     required this.otros,
     required this.duplicado,
-    required this.campoJava,
-    required this.etiquetaCampo,
+    required this.camposJava,
     required this.enLista,
   });
   final String nombre;
@@ -122,8 +135,9 @@ class _Caso {
   final String etiquetaNombre;
   final Map<String, String> otros;
   final String duplicado;
-  final String campoJava;
-  final String etiquetaCampo;
+
+  /// Etiqueta visible → nombre con que lo informa el backend.
+  final Map<String, String> camposJava;
   final List<String> Function(Repositorio) enLista;
 }
 
@@ -137,8 +151,12 @@ final _casos = [
       'Teléfono (opcional)': '987654321',
     },
     duplicado: 'El documento ya está registrado',
-    campoJava: 'numeroDocumento',
-    etiquetaCampo: 'Número de documento',
+    camposJava: const {
+      'Número de documento': 'numeroDocumento',
+      'Nombre o razón social': 'nombre',
+      'Dirección (opcional)': 'direccion',
+      'Teléfono (opcional)': 'telefono',
+    },
     enLista: (r) => [for (final c in r.buscarClientes('')) c.nombre],
   ),
   _Caso(
@@ -150,11 +168,34 @@ final _casos = [
       'Precio por unidad (S/)': '25.50',
     },
     duplicado: 'El dato ya está registrado',
-    campoJava: 'precioConIgv',
-    etiquetaCampo: 'Precio por unidad (S/)',
+    camposJava: const {
+      'Nombre': 'nombre',
+      'Código (opcional)': 'codigo',
+      'Precio por unidad (S/)': 'precioConIgv',
+    },
     enLista: (r) => [for (final p in r.buscarProductos('')) p.nombre],
   ),
 ];
+
+/// La app con el formulario de alta abierto y vacío.
+Future<(RepositorioHttp, _Red)> _abrirNuevo(
+  WidgetTester tester,
+  _Caso caso, {
+  Repositorio? otro,
+}) async {
+  final (repo, red) = _repositorio();
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [repositorioProvider.overrideWithValue(otro ?? repo)],
+      child: const FacturadorApp(),
+    ),
+  );
+  router.go(caso.ruta);
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Agregar'));
+  await tester.pumpAndSettle();
+  return (repo, red);
+}
 
 void main() {
   for (final caso in _casos) {
@@ -163,17 +204,7 @@ void main() {
         WidgetTester tester, {
         Repositorio? otro,
       }) async {
-        final (repo, red) = _repositorio();
-        await tester.pumpWidget(
-          ProviderScope(
-            overrides: [repositorioProvider.overrideWithValue(otro ?? repo)],
-            child: const FacturadorApp(),
-          ),
-        );
-        router.go(caso.ruta);
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Agregar'));
-        await tester.pumpAndSettle();
+        final (repo, red) = await _abrirNuevo(tester, caso, otro: otro);
         await tester.enterText(_campo(caso.etiquetaNombre), 'Primero');
         for (final MapEntry(:key, :value) in caso.otros.entries) {
           await tester.enterText(_campo(key), value);
@@ -195,17 +226,20 @@ void main() {
         }
       }
 
-      testWidgets('un duplicado se explica dentro de la hoja, y corregir '
+      _prueba('un duplicado se explica dentro de la hoja, y corregir '
           'y reintentar lo crea con POST', (tester) async {
         final (repo, red) = await abrirYLlenar(tester);
         red.respuestas.addAll([_rechazo(409, caso.duplicado), _creado]);
         await guardar(tester);
 
         expect(_enHoja(caso.duplicado), findsOneWidget);
-        // Fuera de lo desplazable: se ve sin hacer scroll.
+        // Fuera del scroll de los campos: se ve sin desplazarlos.
         expect(
           find.descendant(
-            of: find.byType(SingleChildScrollView),
+            of: find.ancestor(
+              of: _campo(caso.etiquetaNombre),
+              matching: find.byType(SingleChildScrollView),
+            ),
             matching: find.text(caso.duplicado),
           ),
           findsNothing,
@@ -229,37 +263,40 @@ void main() {
         );
       });
 
-      testWidgets('el error de un campo va junto a ese campo y se borra '
+      _prueba('el error de un campo va junto a ese campo y se borra '
           'al reintentar', (tester) async {
         final (_, red) = await abrirYLlenar(tester);
         final segunda = Completer<ResponseBody>();
         red.respuestas.addAll([
           _rechazo(400, 'Revise los campos indicados', {
-            caso.campoJava: 'valor no permitido',
+            for (final java in caso.camposJava.values) java: 'mal $java',
             'otroDato': 'está mal',
           }),
           (_) => segunda.future,
         ]);
         await guardar(tester);
 
+        for (final MapEntry(:key, :value) in caso.camposJava.entries) {
+          expect(_errorDeCampo(key, 'mal $value'), findsOneWidget);
+        }
+        // Un campo que el formulario no tiene no se pierde; los que sí tiene no
+        // se repiten abajo.
         expect(
-          _errorDeCampo(caso.etiquetaCampo, 'valor no permitido'),
+          find.text('Revise los campos indicados\notro_dato: está mal'),
           findsOneWidget,
         );
-        // Un campo que el formulario no tiene no se pierde.
-        expect(_enHoja('otro_dato: está mal'), findsOneWidget);
         sigueAbiertaConLoEscrito();
 
         await guardar(tester);
         // El reintento todavía no contestó y el error viejo ya no está.
-        expect(_enHoja('valor no permitido'), findsNothing);
+        expect(_enHoja('mal '), findsNothing);
         expect(_enHoja('Revise los campos'), findsNothing);
         segunda.complete(_json(201, <String, Object>{}));
         await tester.pumpAndSettle();
         expect(_hoja, findsNothing);
       });
 
-      testWidgets('sin conexión avisa dentro de la hoja y no guarda', (
+      _prueba('sin conexión avisa dentro de la hoja y no guarda', (
         tester,
       ) async {
         final (repo, red) = await abrirYLlenar(tester);
@@ -275,9 +312,7 @@ void main() {
         expect(caso.enLista(repo), ['Primero']);
       });
 
-      testWidgets('un error inesperado también se ve en la hoja', (
-        tester,
-      ) async {
+      _prueba('un error inesperado también se ve en la hoja', (tester) async {
         // Falla con algo que no es un ErrorApi.
         await abrirYLlenar(tester, otro: _RepositorioRoto());
         await guardar(tester);
@@ -286,7 +321,7 @@ void main() {
         sigueAbiertaConLoEscrito();
       });
 
-      testWidgets('dos toques seguidos mandan un solo pedido', (tester) async {
+      _prueba('dos toques seguidos mandan un solo pedido', (tester) async {
         final (repo, red) = await abrirYLlenar(tester);
         final respuesta = Completer<ResponseBody>();
         red.respuestas.add((_) => respuesta.future);
@@ -312,9 +347,8 @@ void main() {
         expect(caso.enLista(repo), ['Primero']);
       });
 
-      testWidgets('si la respuesta llega mientras la hoja se cierra, no saca '
+      _prueba('si la respuesta llega mientras la hoja se cierra, no saca '
           'también la página', (tester) async {
-        router.go('/');
         final (_, red) = await abrirYLlenar(tester);
         final respuesta = Completer<ResponseBody>();
         red.respuestas.add((_) => respuesta.future);
@@ -329,8 +363,111 @@ void main() {
         expect(find.text('Agregar'), findsOneWidget);
         expect(find.text('Primero'), findsOneWidget);
       });
+
+      _prueba('si canceló y después llega el rechazo, no pasa nada', (
+        tester,
+      ) async {
+        final (repo, red) = await abrirYLlenar(tester);
+        final respuesta = Completer<ResponseBody>();
+        red.respuestas.add((_) => respuesta.future);
+        await tester.tap(find.text('Guardar'));
+        await tester.pump();
+        await tester.tap(find.text('Cancelar'));
+        await tester.pumpAndSettle();
+        respuesta.complete(_rechazo(409, caso.duplicado)(RequestOptions()));
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(red.solicitudes, hasLength(1));
+        expect(find.text('Agregar'), findsOneWidget);
+        expect(caso.enLista(repo), isEmpty);
+      });
+
+      _prueba('con pantalla chica y letra grande, un mensaje largo no saca '
+          'los botones', (tester) async {
+        final (_, red) = await abrirYLlenar(tester);
+        tester.view.physicalSize = const Size(320, 568);
+        tester.view.devicePixelRatio = 1;
+        tester.platformDispatcher.textScaleFactorTestValue = 2;
+        addTearDown(tester.view.reset);
+        addTearDown(tester.platformDispatcher.clearAllTestValues);
+        final largo = 'No se puede guardar así. ' * 6;
+        red.respuestas.add(_rechazo(422, largo));
+        await tester.pumpAndSettle();
+        await guardar(tester);
+
+        expect(tester.takeException(), isNull);
+        final pantalla = Offset.zero & const Size(320, 568);
+        for (final boton in ['Cancelar', 'Guardar']) {
+          expect(_enHoja(boton).hitTestable(), findsOneWidget);
+          final caja = tester.getRect(_enHoja(boton));
+          expect(pantalla.expandToInclude(caja), pantalla);
+        }
+        // El mensaje se lee desde el principio, al menos una línea entera, y el
+        // resto desplazándolo.
+        final visible = tester.getRect(
+          find.ancestor(
+            of: _enHoja(largo),
+            matching: find.byType(SingleChildScrollView),
+          ),
+        );
+        expect(tester.getRect(_enHoja(largo)).top, visible.top);
+        expect(visible.height, greaterThan(14 * 2 * 1.5));
+        expect(pantalla.expandToInclude(visible), pantalla);
+      });
+
+      _prueba('si el intento anterior sí se había guardado con otros datos, '
+          'dice cómo seguir', (tester) async {
+        final (repo, red) = await abrirYLlenar(tester);
+        red.respuestas.addAll([
+          _sinRed,
+          _rechazo(409, 'El id ya existe con otro contenido'),
+        ]);
+        await guardar(tester);
+        await tester.enterText(_campo(caso.etiquetaNombre), 'Corregido');
+        await guardar(tester);
+
+        expect(_enHoja('Ya se guardó en un intento anterior'), findsOneWidget);
+        expect(_enHoja('El id ya existe'), findsNothing);
+        expect(caso.enLista(repo), isEmpty);
+      });
     });
   }
+
+  _prueba('cliente sin nombre: el aviso va junto al campo y no se envía', (
+    tester,
+  ) async {
+    final (_, red) = await _abrirNuevo(tester, _casos.first);
+    await tester.enterText(_campo('Número de documento'), '12345678');
+    await tester.tap(find.text('Guardar'));
+    await tester.pumpAndSettle();
+
+    expect(
+      _errorDeCampo('Nombre o razón social', 'Escribe el nombre del cliente.'),
+      findsOneWidget,
+    );
+    expect(red.solicitudes, isEmpty);
+  });
+
+  _prueba('sin documento, un error de ese campo oculto va al mensaje general', (
+    tester,
+  ) async {
+    final (_, red) = await _abrirNuevo(tester, _casos.first);
+    await tester.tap(find.text('DNI'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('SIN_DOCUMENTO').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(_campo('Nombre o razón social'), 'Primero');
+    red.respuestas.add(
+      _rechazo(400, 'Revise los campos indicados', {
+        'numeroDocumento': 'no corresponde',
+      }),
+    );
+    await tester.tap(find.text('Guardar'));
+    await tester.pumpAndSettle();
+
+    expect(_enHoja('numero_documento: no corresponde'), findsOneWidget);
+  });
 
   final fecha = DateTime.utc(2026, 12, 12);
   Cliente cliente(String nombre) => Cliente(

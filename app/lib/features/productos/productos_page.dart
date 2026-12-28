@@ -85,9 +85,8 @@ class _ProductosPageState extends ConsumerState<ProductosPage> {
       text: original?.precioConIgv.toStringAsFixed(2) ?? '',
     );
     var tipo = original?.tipoPrecio ?? TipoPrecio.POR_UNIDAD;
-    String? errorNombre;
-    String? errorCodigo;
-    String? errorPrecio;
+    // Por nombre de campo del contrato, igual que `ErrorApi.campos`.
+    var errores = const <String, String>{};
     String? errorGeneral;
     var guardando = false;
     // Un solo id por hoja: si la respuesta se pierde, el reintento es idempotente
@@ -112,66 +111,88 @@ class _ProductosPageState extends ConsumerState<ProductosPage> {
                 ),
               ),
               Expanded(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Column(
+                child: LayoutBuilder(
+                  builder: (_, espacio) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      TextField(
-                        controller: nombre,
-                        decoration: InputDecoration(
-                          labelText: 'Nombre',
-                          errorText: errorNombre,
-                        ),
-                      ),
-                      TextField(
-                        controller: codigo,
-                        decoration: InputDecoration(
-                          labelText: 'Código (opcional)',
-                          errorText: errorCodigo,
-                        ),
-                      ),
-                      DropdownButtonFormField<TipoPrecio>(
-                        initialValue: tipo,
-                        decoration: const InputDecoration(
-                          labelText: 'Tipo de precio',
-                        ),
-                        items: const [
-                          DropdownMenuItem(
-                            value: TipoPrecio.POR_UNIDAD,
-                            child: Text('Por unidad'),
+                      Expanded(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: Column(
+                            children: [
+                              TextField(
+                                controller: nombre,
+                                decoration: InputDecoration(
+                                  labelText: 'Nombre',
+                                  errorText: errores['nombre'],
+                                ),
+                              ),
+                              TextField(
+                                controller: codigo,
+                                decoration: InputDecoration(
+                                  labelText: 'Código (opcional)',
+                                  errorText: errores['codigo'],
+                                ),
+                              ),
+                              DropdownButtonFormField<TipoPrecio>(
+                                initialValue: tipo,
+                                isExpanded: true,
+                                decoration: const InputDecoration(
+                                  labelText: 'Tipo de precio',
+                                ),
+                                items: const [
+                                  DropdownMenuItem(
+                                    value: TipoPrecio.POR_UNIDAD,
+                                    child: Text('Por unidad'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: TipoPrecio.POR_PIE2,
+                                    child: Text('Por pie²'),
+                                  ),
+                                ],
+                                onChanged: (v) => setModal(() => tipo = v!),
+                              ),
+                              TextField(
+                                controller: precio,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                      decimal: true,
+                                    ),
+                                decoration: InputDecoration(
+                                  labelText: tipo == TipoPrecio.POR_PIE2
+                                      ? 'Precio del pie² (S/)'
+                                      : 'Precio por unidad (S/)',
+                                  errorText: errores['precio_con_igv'],
+                                ),
+                              ),
+                            ],
                           ),
-                          DropdownMenuItem(
-                            value: TipoPrecio.POR_PIE2,
-                            child: Text('Por pie²'),
+                        ),
+                      ),
+                      // Fuera del scroll del formulario, junto a los botones.
+                      if (errorGeneral != null)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                          // Con tope: un mensaje largo con letra grande no puede empujar
+                          // los botones fuera de la hoja.
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxHeight: espacio.maxHeight * 0.6,
+                            ),
+                            child: SingleChildScrollView(
+                              child: Text(
+                                errorGeneral!,
+                                style: TextStyle(
+                                  color: Theme.of(ctx).colorScheme.error,
+                                ),
+                              ),
+                            ),
                           ),
-                        ],
-                        onChanged: (v) => setModal(() => tipo = v!),
-                      ),
-                      TextField(
-                        controller: precio,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
                         ),
-                        decoration: InputDecoration(
-                          labelText: tipo == TipoPrecio.POR_PIE2
-                              ? 'Precio del pie² (S/)'
-                              : 'Precio por unidad (S/)',
-                          errorText: errorPrecio,
-                        ),
-                      ),
                     ],
                   ),
                 ),
               ),
-              // Fuera del scroll, junto a los botones: siempre a la vista.
-              if (errorGeneral != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                  child: Text(
-                    errorGeneral!,
-                    style: TextStyle(color: Theme.of(ctx).colorScheme.error),
-                  ),
-                ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
                 child: Row(
@@ -205,16 +226,16 @@ class _ProductosPageState extends ConsumerState<ProductosPage> {
                                     valor == null || valor < Decimal.zero
                                     ? 'Escribe un precio válido.'
                                     : null;
-                                final valido =
-                                    errNombre == null && errPrecio == null;
                                 setModal(() {
-                                  errorNombre = errNombre;
-                                  errorCodigo = null;
-                                  errorPrecio = errPrecio;
+                                  errores = {
+                                    if (errNombre != null) 'nombre': errNombre,
+                                    if (errPrecio != null)
+                                      'precio_con_igv': errPrecio,
+                                  };
                                   errorGeneral = null;
-                                  guardando = valido;
+                                  guardando = errores.isEmpty;
                                 });
-                                if (!valido) return;
+                                if (!guardando) return;
                                 try {
                                   await _guardar(
                                     ctx,
@@ -230,20 +251,16 @@ class _ProductosPageState extends ConsumerState<ProductosPage> {
                                   if (!ctx.mounted) return;
                                   setModal(() {
                                     guardando = false;
-                                    if (error is! ErrorApi) {
-                                      errorGeneral =
-                                          'No se pudo guardar. Inténtalo de nuevo.';
-                                      return;
-                                    }
-                                    errorNombre = error.campos['nombre'];
-                                    errorCodigo = error.campos['codigo'];
-                                    errorPrecio =
-                                        error.campos['precio_con_igv'];
-                                    errorGeneral = error.mensajeGeneral({
-                                      'nombre',
-                                      'codigo',
-                                      'precio_con_igv',
-                                    });
+                                    errores = error is ErrorApi
+                                        ? error.campos
+                                        : const {};
+                                    errorGeneral = error is ErrorApi
+                                        ? error.mensajeGeneral({
+                                            'nombre',
+                                            'codigo',
+                                            'precio_con_igv',
+                                          })
+                                        : 'No se pudo guardar. Inténtalo de nuevo.';
                                   });
                                 }
                               },
