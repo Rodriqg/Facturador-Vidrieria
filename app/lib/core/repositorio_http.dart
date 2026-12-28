@@ -44,9 +44,21 @@ class AlmacenTokenSeguro implements AlmacenToken {
 }
 
 class ErrorApi implements Exception {
-  const ErrorApi(this.mensaje, {this.estado});
+  const ErrorApi(this.mensaje, {this.estado, this.campos = const {}});
   final String mensaje;
   final int? estado;
+
+  /// Mensaje por campo, con el nombre del contrato (`numero_documento`). Vacío
+  /// si el servidor no dijo cuál es: los duplicados, por ejemplo, no lo dicen.
+  final Map<String, String> campos;
+
+  /// El mensaje general más los errores de campos que el formulario no muestra,
+  /// para que ninguno se pierda.
+  String mensajeGeneral(Set<String> camposVisibles) => [
+    mensaje,
+    for (final MapEntry(:key, :value) in campos.entries)
+      if (!camposVisibles.contains(key)) '$key: $value',
+  ].join('\n');
   @override
   String toString() => mensaje;
 }
@@ -207,7 +219,6 @@ class RepositorioHttp implements Repositorio {
   @override
   Future<void> guardarCliente(Cliente cliente) async {
     final existente = _clientes.any((item) => item.id == cliente.id);
-    _upsert(_clientes, cliente, (x) => x.id);
     final body = cliente.toJson()
       ..remove('creado_en')
       ..remove('actualizado_en');
@@ -219,19 +230,22 @@ class RepositorioHttp implements Repositorio {
         await _dio.patch(
           'clientes/${Uri.encodeComponent(cliente.id)}',
           data: body,
+          options: _enEspanol,
         );
       } else {
-        await _dio.post('clientes', data: body);
+        await _dio.post('clientes', data: body, options: _enEspanol);
       }
     } on DioException catch (error) {
-      throw _errorApi(error);
+      throw _errorApi(error, detallarConflicto: true);
     }
+    // Recién cuando el servidor lo aceptó: si se agrega antes, un rechazo deja
+    // el inválido en la lista y el reintento sale como PATCH a un id inexistente.
+    _upsert(_clientes, cliente, (x) => x.id);
   }
 
   @override
   Future<void> guardarProducto(Producto producto) async {
     final existente = _productos.any((item) => item.id == producto.id);
-    _upsert(_productos, producto, (x) => x.id);
     final cuerpo = {
       'codigo': producto.codigo,
       'nombre': producto.nombre,
@@ -244,14 +258,24 @@ class RepositorioHttp implements Repositorio {
         await _dio.patch(
           'productos/${Uri.encodeComponent(producto.id)}',
           data: cuerpo,
+          options: _enEspanol,
         );
       } else {
-        await _dio.post('productos', data: {'id': producto.id, ...cuerpo});
+        await _dio.post(
+          'productos',
+          data: {'id': producto.id, ...cuerpo},
+          options: _enEspanol,
+        );
       }
     } on DioException catch (error) {
-      throw _errorApi(error);
+      throw _errorApi(error, detallarConflicto: true);
     }
+    _upsert(_productos, producto, (x) => x.id);
   }
+
+  /// Los mensajes por campo los redacta el validador del backend en el idioma
+  /// del pedido; sin esta cabecera salen en el del servidor, que puede ser inglés.
+  static Options get _enEspanol => Options(headers: {'Accept-Language': 'es'});
 
   void _upsert<T>(List<T> lista, T valor, String Function(T) id) {
     final indice = lista.indexWhere((item) => id(item) == id(valor));
@@ -601,7 +625,12 @@ class RepositorioHttp implements Repositorio {
       error.type != DioExceptionType.cancel &&
       error.type != DioExceptionType.badResponse;
 
-  static ErrorApi _errorApi(DioException error) {
+  /// `detallarConflicto` deja pasar el detalle de un 409 en vez del texto
+  /// genérico. Solo lo piden cliente y producto, donde dice qué corregir.
+  static ErrorApi _errorApi(
+    DioException error, {
+    bool detallarConflicto = false,
+  }) {
     final estado = error.response?.statusCode;
     if (_sinConexion(error)) {
       return const ErrorApi(
@@ -618,16 +647,45 @@ class RepositorioHttp implements Repositorio {
         estado: 401,
       );
     }
-    if (estado == 409) {
+    if (estado == 409 && !(detallarConflicto && mensaje is String)) {
       return const ErrorApi(
         'El servidor detectó un conflicto con los datos.',
+        estado: 409,
+      );
+    }
+    // El servidor guardó un intento anterior cuya respuesta se perdió, y después
+    // se cambiaron los datos. Reintentar no sirve: hay que decir cómo seguir. La
+    // lista se vuelve a bajar al abrir la app.
+    if (estado == 409 && mensaje == 'El id ya existe con otro contenido') {
+      return const ErrorApi(
+        'Ya se guardó en un intento anterior, con los datos de antes. '
+        'Cancela, cierra la app por completo y vuelve a abrirla: '
+        'lo verás en la lista para corregirlo.',
         estado: 409,
       );
     }
     return ErrorApi(
       mensaje is String ? mensaje : 'No se pudo completar la solicitud.',
       estado: estado,
+      campos: _erroresPorCampo(data),
     );
+  }
+
+  static Map<String, String> _erroresPorCampo(Object? data) {
+    final errores = data is Map ? data['errores'] : null;
+    if (errores is! List) return const {};
+    return {
+      for (final error in errores)
+        if (error case {
+          'campo': final String campo,
+          'mensaje': final String mensaje,
+        })
+          // El backend manda el nombre de Java (`numeroDocumento`).
+          campo.replaceAllMapped(
+            RegExp('[A-Z]'),
+            (letra) => '_${letra[0]!.toLowerCase()}',
+          ): mensaje,
+    };
   }
 
   static String _motivoRechazo(DioException error) {
